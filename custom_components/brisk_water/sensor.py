@@ -1,139 +1,110 @@
-"""Brisk Water sensor platform."""
+"""Sensor platform for the Brisk Water integration."""
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
-import requests
-import json
-
-from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
-from homeassistant.const import (
-    TEMP_KELVIN,
-    VOLUME_GALLON,
-    UnitOfFlowRate,
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTemperature, UnitOfVolume, UnitOfVolumeFlowRate
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
-_LOGGER = logging.getLogger(__name__)
+from . import BriskWaterConfigEntry
+from .coordinator import BriskWaterCoordinator
+from .entity import BriskWaterEntity
+
+
+def _to_float(value: Any) -> float | None:
+    """Safely coerce an API string/number value to float."""
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_kelvin_temperature(value: Any) -> float | None:
+    """Parse data04 temperature in Kelvin (handles tenths-of-Kelvin payloads like 2856)."""
+    parsed = _to_float(value)
+    if parsed is None:
+        return None
+    # BriskWorld returns tenths of a Kelvin (e.g. "2856" -> 285.6 K = 12.45 C / 54.4 F).
+    return round(parsed / 10.0, 2) if parsed > 1000 else parsed
+
+
+@dataclass(frozen=True, kw_only=True)
+class BriskWaterSensorDescription(SensorEntityDescription):
+    """Describes a Brisk Water sensor entity."""
+
+    value_fn: Callable[[dict[str, Any]], float | None]
+
+
+SENSOR_DESCRIPTIONS: tuple[BriskWaterSensorDescription, ...] = (
+    BriskWaterSensorDescription(
+        key="temperature",
+        name="Temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.KELVIN,
+        value_fn=lambda data: _parse_kelvin_temperature(data.get("data04")),
+    ),
+    BriskWaterSensorDescription(
+        key="water_usage",
+        name="Water Usage",
+        device_class=SensorDeviceClass.WATER,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfVolume.GALLONS,
+        value_fn=lambda data: _to_float(data.get("data10")),
+    ),
+    BriskWaterSensorDescription(
+        key="flow_rate",
+        name="Flow Rate",
+        device_class=SensorDeviceClass.VOLUME_FLOW_RATE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfVolumeFlowRate.LITERS_PER_HOUR,
+        value_fn=lambda data: _to_float(data.get("data0B")),
+    ),
+)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    entry: BriskWaterConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the Brisk Water sensor."""
-    mac_address = config_entry.data.get("mac_address")  # Get MAC address from config entry
-
-    if not mac_address:
-        _LOGGER.error("MAC address is not configured.")
-        return
-
+    """Set up Brisk Water sensors from a config entry."""
+    coordinator = entry.runtime_data
     async_add_entities(
-        [
-            BriskWaterTemperatureSensor(mac_address),
-            BriskWaterWaterUsageSensor(mac_address),
-            BriskWaterFlowRateSensor(mac_address),
-        ],
-        True,
+        BriskWaterSensor(coordinator, description)
+        for description in SENSOR_DESCRIPTIONS
     )
 
 
-class BriskWaterSensor(SensorEntity):
-    """Base class for Brisk Water sensors."""
+class BriskWaterSensor(BriskWaterEntity, SensorEntity):
+    """Representation of a Brisk Water telemetry sensor."""
 
-    _attr_has_entity_name = True
+    entity_description: BriskWaterSensorDescription
 
-    def __init__(self, mac_address: str) -> None:
+    def __init__(
+        self,
+        coordinator: BriskWaterCoordinator,
+        description: BriskWaterSensorDescription,
+    ) -> None:
         """Initialize the sensor."""
-        self._mac_address = mac_address
-        self._attr_native_value = None
-        self._attr_native_unit_of_measurement = None
-        self._data = {}  # Store the latest data from the API
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
 
-    async def async_update(self) -> None:
-        """Fetch new state data for the sensor."""
-        try:
-            data = await self.fetch_data()
-            if data and data.get("resCode") == "0":
-                self._data = data["data"]
-                self._attr_available = True
-            else:
-                self._attr_available = False
-                _LOGGER.warning("Failed to fetch data or API returned an error.")
-        except Exception as e:
-            self._attr_available = False
-            _LOGGER.error(f"Error updating sensor: {e}")
-
-    async def fetch_data(self) -> dict[str, Any] | None:
-        """Fetch data from the Brisk Water API."""
-        url = "http://interface.briskworld.com/devSta/getState/app"
-        headers = {
-            "Accept-Language": "en-US;q=1",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Host": "interface.briskworld.com",
-            "User-Agent": "BriskWater/1.8.6 (iPhone; iOS 17.5.1; Scale/3.00)",
-        }
-        data = {
-            "device": self._mac_address,
-            "deviceModel": "BSK_BR",
-        }
-        try:
-            response = await hass.async_add_executor_job(requests.post, url, headers=headers, data=data)
-            response.raise_for_status()  # Raise HTTPError for bad responses (4xx or 5xx)
-            return response.json()
-        except requests.exceptions.RequestException as e:
-            _LOGGER.error(f"Error fetching data: {e}")
+    @property
+    def native_value(self) -> float | None:
+        """Return the current sensor reading from coordinator data."""
+        if not self.coordinator.data:
             return None
-        except json.JSONDecodeError as e:
-            _LOGGER.error(f"Error decoding JSON: {e}")
-            return None
-
-
-class BriskWaterTemperatureSensor(BriskWaterSensor, SensorEntity):
-    """Representation of a Brisk Water temperature sensor."""
-
-    _attr_name = "Temperature"
-    _attr_native_unit_of_measurement = TEMP_KELVIN
-    _attr_device_class = SensorDeviceClass.TEMPERATURE
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the temperature in Kelvin."""
-        if self._data:
-            return self._data.get("data04")
-        return None
-
-
-class BriskWaterWaterUsageSensor(BriskWaterSensor, SensorEntity):
-    """Representation of a Brisk Water water usage sensor."""
-
-    _attr_name = "Water Usage"
-    _attr_native_unit_of_measurement = VOLUME_GALLON
-    _attr_device_class = SensorDeviceClass.WATER
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the water usage in gallons."""
-        if self._data:
-            return self._data.get("data10")
-        return None
-
-
-class BriskWaterFlowRateSensor(BriskWaterSensor, SensorEntity):
-    """Representation of a Brisk Water flow rate sensor."""
-
-    _attr_name = "Flow Rate"
-    _attr_native_unit_of_measurement = UnitOfFlowRate.LITERS_PER_HOUR
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the flow rate in liters per hour."""
-        if self._data:
-            return self._data.get("data0B")
-        return None
+        return self.entity_description.value_fn(self.coordinator.data)

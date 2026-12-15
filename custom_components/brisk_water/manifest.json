@@ -1,10 +1,11 @@
 {
   "domain": "brisk_water",
   "name": "Brisk Water",
-  "documentation": "https://github.com/augie956/homeassistant-brisk-water-main",
-  "issue_tracker": "https://github.com/augie956/homeassistant-brisk-water-main/issues",
   "codeowners": ["@augie956"],
-  "requirements": ["requests"],
+  "config_flow": true,
+  "documentation": "https://github.com/augie956/homeassistant-brisk-water-main",
   "iot_class": "cloud_polling",
-  "version": "1.0.0"
+  "issue_tracker": "https://github.com/augie956/homeassistant-brisk-water-main/issues",
+  "requirements": [],
+  "version": "1.1.0"
 }
