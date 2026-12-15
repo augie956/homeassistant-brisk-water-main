@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect VEVOR / Brisk Water Valve",
+        "description": "Enter your water valve's MAC address as registered in the BriskWater app.",
+        "data": {
+          "mac_address": "Device MAC Address",
+          "device_model": "Device Model"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach interface.briskworld.com. Check internet access and try again.",
+      "api_error": "BriskWorld rejected the device MAC or model. Double-check the MAC format from your BriskWater app.",
+      "invalid_mac_address": "Please enter a valid device MAC address.",
+      "unknown": "Unexpected error while connecting to BriskWorld."
+    },
+    "abort": {
+      "already_configured": "This Brisk Water device is already configured."
+    }
+  }
+}
